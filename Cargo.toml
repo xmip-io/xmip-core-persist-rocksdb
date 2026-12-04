@@ -3,7 +3,7 @@ name = "xmip-core-persist-rocksdb"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-persist-rocksdb"
+repository = "https://github.com/xmip-io/xmip-core-persist-rocksdb"
 description = "The runtime store: RocksDB holding persist's sealed records. A xmip-core-persist technology."
 publish.workspace = true
 

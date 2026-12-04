@@ -1,7 +1,7 @@
 # xmip-core-persist-rocksdb
 
 The runtime store's engine: RocksDB (ADR-0015, amendment 2026-09-25). A
-technology of [xmip-core-persist](https://github.com/IlleNilsson/xmip-core-persist).
+technology of [xmip-core-persist](https://github.com/xmip-io/xmip-core-persist).
 
 `RocksDb::open(directory)` is a `persist::Engine`, and
 `persist::EncryptedStore::open(RocksDb::open(dir)?, &keys, &kek)` is the
@@ -50,4 +50,4 @@ first, their values in the clear in the files, and neither the record's key,
 its kind nor its value anywhere in them (write-ahead log and tables alike), a tampered record refused with its scope, the store
 refused under another key of the same name; and a directory opened twice is
 refused. The workflow is manual-only and calls the versioned shared workflow
-at `IlleNilsson/.github@v1`.
+at `xmip-io/.github@v1`.
