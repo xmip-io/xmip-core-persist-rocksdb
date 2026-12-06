@@ -1,11 +1,12 @@
 # xmip-core-persist-rocksdb
 
-The runtime store's engine: RocksDB (ADR-0015, amendment 2026-09-25). A
-technology of [xmip-core-persist](https://github.com/xmip-io/xmip-core-persist).
+The RocksDB engine an embedded Storage node keeps its runtime database, the
+Ledger, on (ADR-0015, amendments 2026-09-25 and 2026-10-01). A technology of
+[xmip-core-persist](https://github.com/xmip-io/xmip-core-persist).
 
 `RocksDb::open(directory)` is a `persist::Engine`, and
-`persist::EncryptedStore::open(RocksDb::open(dir)?, &keys, &kek)` is the
-runtime store. It keeps what the layer hands it — a keyed hash, or an index
+`persist::EncryptedStore::open(RocksDb::open(dir)?, &keys, &kek)` opens the
+database over it. It keeps what the layer hands it — a keyed hash, or an index
 entry's sortable key, as the key, a sealed record as the value — and encrypts
 nothing itself; RocksDB's own encryption hook is not used (ADR-0063 clause 2).
 
@@ -44,7 +45,7 @@ by `Install-XmipPrerequisite -Install`.
 ## Verification
 
 `persist::fixture::conformance` over a real database directory, on Windows
-and on the AlmaLinux guest: a record back after the database is closed and
+and on Linux: a record back after the database is closed and
 reopened, index entries found by a value within a time, oldest or newest
 first, their values in the clear in the files, and neither the record's key,
 its kind nor its value anywhere in them (write-ahead log and tables alike), a tampered record refused with its scope, the store
