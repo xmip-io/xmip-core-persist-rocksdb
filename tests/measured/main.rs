@@ -8,6 +8,10 @@
 //! - a range from its first kept key steps over no key taken out, an
 //!   answer from what is held, the fastest of five
 //!   (`xcore::latency::at_once`).
+#![expect(
+    clippy::expect_used,
+    reason = "a test's helper: a failed expect is the test failing"
+)]
 
 use std::time::Duration;
 
