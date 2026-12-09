@@ -99,7 +99,7 @@ impl RocksDb {
     }
 }
 
-fn failed(error: rocksdb::Error) -> PersistError {
+fn failed(error: Error) -> PersistError {
     PersistError::engine(ENGINE, error)
 }
 
