@@ -34,8 +34,10 @@ use rocksdb::{
     BlockBasedOptions, DB, DBCompressionType, Direction, Error, IteratorMode, Options, ReadOptions,
     SnapshotWithThreadMode, WriteBatch, WriteOptions,
 };
+use std::fmt;
 use std::path::Path;
 use std::sync::Mutex;
+use xcore::lock::Locked;
 
 /// What a failure's scope names this engine.
 const ENGINE: &str = "rocksdb";
@@ -53,6 +55,19 @@ pub struct RocksDb {
     /// Held across the read and the write of `write_new`, so two callers in
     /// this process cannot both find a key free.
     claim: Mutex<()>,
+    /// How a write is made on disk before it returns, made once.
+    synced: WriteOptions,
+    /// How a deferred write goes into the log's buffer, made once.
+    unsynced: WriteOptions,
+}
+
+impl fmt::Debug for RocksDb {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RocksDb")
+            .field("db", &self.db)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RocksDb {
@@ -81,9 +96,13 @@ impl RocksDb {
         tables.set_whole_key_filtering(true);
         options.set_block_based_table_factory(&tables);
         let db = DB::open(&options, directory).map_err(failed)?;
+        let mut synced = WriteOptions::default();
+        synced.set_sync(true);
         Ok(Self {
             db,
             claim: Mutex::new(()),
+            synced,
+            unsynced: WriteOptions::default(),
         })
     }
 
@@ -99,7 +118,7 @@ impl RocksDb {
     }
 }
 
-fn failed(error: rocksdb::Error) -> PersistError {
+fn failed(error: Error) -> PersistError {
     PersistError::engine(ENGINE, error)
 }
 
@@ -115,13 +134,6 @@ fn batched(batch: &[BorrowedChange<'_>]) -> WriteBatch {
     written
 }
 
-/// Writes that are on disk when they return.
-fn synced() -> WriteOptions {
-    let mut options = WriteOptions::default();
-    options.set_sync(true);
-    options
-}
-
 impl Engine for RocksDb {
     fn engine(&self) -> &'static str {
         ENGINE
@@ -132,14 +144,13 @@ impl Engine for RocksDb {
     }
 
     fn write(&self, key: &[u8], value: &[u8]) -> Result<(), PersistError> {
-        self.db.put_opt(key, value, &synced()).map_err(failed)
+        self.db.put_opt(key, value, &self.synced).map_err(failed)
     }
 
     fn write_new(&self, key: &[u8], value: &[u8]) -> Result<bool, PersistError> {
-        let _claim = self
-            .claim
-            .lock()
-            .map_err(|_| PersistError::engine(ENGINE, "the claim lock is poisoned"))?;
+        // The lock guards no data, so one a panic left poisoned claims as
+        // well as ever: never a refusal of every later claim.
+        let _claim = self.claim.locked();
         if self.db.get_pinned(key).map_err(failed)?.is_some() {
             return Ok(false);
         }
@@ -148,18 +159,20 @@ impl Engine for RocksDb {
     }
 
     fn remove(&self, key: &[u8]) -> Result<(), PersistError> {
-        self.db.delete_opt(key, &synced()).map_err(failed)
+        self.db.delete_opt(key, &self.synced).map_err(failed)
     }
 
     fn apply(&self, batch: &[BorrowedChange<'_>]) -> Result<(), PersistError> {
-        self.db.write_opt(batched(batch), &synced()).map_err(failed)
+        self.db
+            .write_opt(batched(batch), &self.synced)
+            .map_err(failed)
     }
 
     /// Into the write-ahead log's buffer, unsynced: the next synced write
     /// writes the log and syncs it, and with it this.
     fn apply_deferred(&self, batch: &[BorrowedChange<'_>]) -> Result<(), PersistError> {
         self.db
-            .write_opt(batched(batch), &WriteOptions::default())
+            .write_opt(batched(batch), &self.unsynced)
             .map_err(failed)
     }
 
