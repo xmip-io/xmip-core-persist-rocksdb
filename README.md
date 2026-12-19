@@ -32,6 +32,17 @@ nothing itself; RocksDB's own encryption hook is not used (ADR-0063 clause 2).
 - `flush` writes the memory table to its files for a clean close; what is
   written is durable in the write-ahead log either way.
 
+## Planned storage handover
+
+After a drained primary hands over and records its replication positions,
+it asks each engine to prepare for reopening. RocksDB flushes its memory
+table while the successor can serve. This reduces log replay at restart.
+The flush is optional maintenance. A failure leaves normal log recovery
+in place. A crash still uses the same durable log.
+
+The measured reopen test reports close and reopen times separately for
+the same writes with and without this step. Compare both times together.
+
 ## Building
 
 RocksDB is C++. The `rocksdb` crate compiles it with the platform's C++

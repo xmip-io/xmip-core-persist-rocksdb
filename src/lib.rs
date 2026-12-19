@@ -182,6 +182,10 @@ impl Engine for RocksDb {
         self.db.flush_wal(true).map_err(failed)
     }
 
+    fn prepare_reopen(&self) -> Result<(), PersistError> {
+        self.flush()
+    }
+
     /// One iterator from one end of the range, stopped at the other or at
     /// `most`: a range in a log-structured engine is a seek and a walk.
     fn scan(

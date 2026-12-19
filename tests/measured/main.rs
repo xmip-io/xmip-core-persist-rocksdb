@@ -78,3 +78,37 @@ fn a_range_from_its_first_kept_key_steps_over_no_key_taken_out() {
     }
     drop(db);
 }
+
+/// A planned handover can write the memory table while the successor
+/// serves. Report both close and reopen so moving work cannot hide it.
+#[test]
+fn reopen_after_a_burst_of_small_writes() {
+    use std::time::Instant;
+
+    for flush in [false, true] {
+        let dir = Folder::new("persist-rocksdb-reopen");
+        let db = RocksDb::open(&dir).expect("open");
+        let value = [42_u8; 128];
+        for i in 0..200_000_u64 {
+            db.apply_deferred(&[(&i.to_be_bytes(), Some(&value))])
+                .expect("write");
+        }
+        db.sync().expect("sync");
+        let start = Instant::now();
+        if flush {
+            db.prepare_reopen().expect("prepare for restart");
+        }
+        drop(db);
+        let close = start.elapsed();
+        let start = Instant::now();
+        let db = RocksDb::open(&dir).expect("reopen");
+        let reopen = start.elapsed();
+        println!("flush {flush}, close {close:?}, reopen {reopen:?}");
+        for i in [0_u64, 99_999, 199_999] {
+            assert_eq!(
+                db.read(&i.to_be_bytes()).expect("read"),
+                Some(value.to_vec())
+            );
+        }
+    }
+}
