@@ -239,6 +239,9 @@ fn walked<I>(
 where
     I: Iterator<Item = Result<(Box<[u8]>, Box<[u8]>), Error>>,
 {
+    if most == 0 {
+        return Ok(Vec::new());
+    }
     let (from, direction) = if reverse {
         (last, Direction::Reverse)
     } else {
@@ -251,10 +254,11 @@ where
     bounds.set_iterate_lower_bound(first.to_vec());
     bounds.set_iterate_upper_bound([last, &[0]].concat());
     let mut entries = Vec::new();
-    for entry in iterate(IteratorMode::From(from, direction), bounds) {
+    // Each next() copies both key and value. Stop before asking for the next page.
+    for entry in iterate(IteratorMode::From(from, direction), bounds).take(most) {
         let (key, value) = entry.map_err(failed)?;
         let past = if reverse { &*key < first } else { &*key > last };
-        if past || entries.len() == most {
+        if past {
             break;
         }
         entries.push((key.into_vec(), value.into_vec()));
@@ -270,6 +274,25 @@ mod tests {
 
     fn directory(test: &str) -> Folder {
         Folder::new(&format!("persist-rocksdb-{test}"))
+    }
+
+    #[test]
+    fn a_page_never_pulls_a_record_from_the_next_page() {
+        for reverse in [false, true] {
+            for most in [0, 1, 3] {
+                let mut reads = 0;
+                let page = walked((b"a", b"z"), most, reverse, |_, _| {
+                    assert_ne!(most, 0, "an empty request needs no iterator");
+                    std::iter::from_fn(|| {
+                        reads += 1;
+                        Some(Ok((Box::from(&b"k"[..]), Box::from(&b"v"[..]))))
+                    })
+                })
+                .expect("page");
+                assert_eq!(page.len(), most);
+                assert_eq!(reads, most);
+            }
+        }
     }
 
     #[test]
