@@ -162,6 +162,30 @@ impl Engine for RocksDb {
         self.db.delete_opt(key, &self.synced).map_err(failed)
     }
 
+    fn apply_pages(
+        &self,
+        _count: usize,
+        source: &mut persist::PageSource<'_>,
+        durable: bool,
+    ) -> Result<(), PersistError> {
+        let mut batch = WriteBatch::default();
+        source(&mut |page| {
+            for (key, value) in page.iter() {
+                match value {
+                    Some(value) => batch.put(key, value),
+                    None => batch.delete(key),
+                }
+            }
+            Ok(())
+        })?;
+        let options = if durable {
+            &self.synced
+        } else {
+            &self.unsynced
+        };
+        self.db.write_opt(batch, options).map_err(failed)
+    }
+
     fn apply(&self, batch: &[BorrowedChange<'_>]) -> Result<(), PersistError> {
         self.db
             .write_opt(batched(batch), &self.synced)
