@@ -195,9 +195,44 @@ impl Engine for RocksDb {
         most: usize,
         reverse: bool,
     ) -> Result<Vec<Entry>, PersistError> {
-        walked((first, last), most, reverse, |mode, bounds| {
+        walked((first, last), most, reverse, usize::MAX, |mode, bounds| {
             self.db.iterator_opt(mode, bounds)
         })
+    }
+
+    fn copy_page(
+        &self,
+        first: &[u8],
+        last: &[u8],
+        most: usize,
+        target: usize,
+    ) -> Result<Vec<Entry>, PersistError> {
+        walked((first, last), most, false, target, |mode, bounds| {
+            self.db.iterator_opt(mode, bounds)
+        })
+    }
+
+    fn scan_keys(
+        &self,
+        first: &[u8],
+        last: &[u8],
+        most: usize,
+    ) -> Result<Vec<Vec<u8>>, PersistError> {
+        if most == 0 {
+            return Ok(Vec::new());
+        }
+        let mut cursor = self.db.raw_iterator_opt(bounded(first, last));
+        cursor.seek(first);
+        let mut keys = Vec::new();
+        while let Some(key) = cursor.key() {
+            keys.push(key.to_vec());
+            if keys.len() == most {
+                break;
+            }
+            cursor.next();
+        }
+        cursor.status().map_err(failed)?;
+        Ok(keys)
     }
 
     /// A snapshot: every read through it sees the database as it stood.
@@ -221,19 +256,27 @@ impl Reads for Snapshot<'_> {
         most: usize,
         reverse: bool,
     ) -> Result<Vec<Entry>, PersistError> {
-        walked((first, last), most, reverse, |mode, bounds| {
+        walked((first, last), most, reverse, usize::MAX, |mode, bounds| {
             self.0.iterator_opt(mode, bounds)
         })
     }
 }
 
-/// The range from `first` to `last`, both included, up to `most`, in order
-/// or the reverse: one iterator `iterate` opens from one end, stopped at
-/// the other or at `most`.
+// Include both endpoints and keep the iterator out of tombstones beyond the range.
+fn bounded(first: &[u8], last: &[u8]) -> ReadOptions {
+    let mut bounds = ReadOptions::default();
+    bounds.set_iterate_lower_bound(first.to_vec());
+    bounds.set_iterate_upper_bound([last, &[0]].concat());
+    bounds
+}
+
+/// Read the inclusive range in either direction until the entry or byte
+/// target is reached. The last entry is always complete.
 fn walked<I>(
     (first, last): (&[u8], &[u8]),
     most: usize,
     reverse: bool,
+    mut remaining: usize,
     iterate: impl FnOnce(IteratorMode<'_>, ReadOptions) -> I,
 ) -> Result<Vec<Entry>, PersistError>
 where
@@ -247,12 +290,7 @@ where
     } else {
         (first, Direction::Forward)
     };
-    // Bounded at both ends, so the walk never steps past the range over
-    // what was taken out beyond it: a key taken out is a mark the
-    // iterator passes until a compaction drops it (2026-10-21).
-    let mut bounds = ReadOptions::default();
-    bounds.set_iterate_lower_bound(first.to_vec());
-    bounds.set_iterate_upper_bound([last, &[0]].concat());
+    let bounds = bounded(first, last);
     let mut entries = Vec::new();
     // Each next() copies both key and value. Stop before asking for the next page.
     for entry in iterate(IteratorMode::From(from, direction), bounds).take(most) {
@@ -261,7 +299,11 @@ where
         if past {
             break;
         }
+        remaining = remaining.saturating_sub(key.len() + value.len());
         entries.push((key.into_vec(), value.into_vec()));
+        if remaining == 0 {
+            break;
+        }
     }
     Ok(entries)
 }
@@ -281,7 +323,7 @@ mod tests {
         for reverse in [false, true] {
             for most in [0, 1, 3] {
                 let mut reads = 0;
-                let page = walked((b"a", b"z"), most, reverse, |_, _| {
+                let page = walked((b"a", b"z"), most, reverse, usize::MAX, |_, _| {
                     assert_ne!(most, 0, "an empty request needs no iterator");
                     std::iter::from_fn(|| {
                         reads += 1;
@@ -293,6 +335,41 @@ mod tests {
                 assert_eq!(reads, most);
             }
         }
+    }
+
+    #[test]
+    fn copying_stops_before_reading_another_value_after_reaching_the_target() {
+        for (target, expected) in [(1, 1), (2, 1), (3, 2), (10, 3)] {
+            let mut reads = 0;
+            let page = walked((b"a", b"z"), 3, false, target, |_, _| {
+                std::iter::from_fn(|| {
+                    reads += 1;
+                    Some(Ok((Box::from(&b"k"[..]), Box::from(&b"v"[..]))))
+                })
+            })
+            .expect("copy");
+            assert_eq!((reads, page.len()), (expected, expected));
+        }
+    }
+
+    #[test]
+    fn copying_keys_includes_the_bounds_and_resumes_after_a_prefix() {
+        let dir = directory("copy-keys");
+        let db = RocksDb::open(&dir).expect("open");
+        db.apply(&[(b"a", Some(b"1")), (b"a\0", Some(b"2")), (b"b", Some(b"3"))])
+            .expect("written");
+        assert_eq!(
+            db.scan_keys(b"a", b"b", 0).expect("none"),
+            Vec::<Vec<u8>>::new()
+        );
+        assert_eq!(
+            db.scan_keys(b"a", b"b", 1).expect("one"),
+            vec![b"a".to_vec()]
+        );
+        assert_eq!(
+            db.scan_keys(b"a\0", b"b", 3).expect("rest"),
+            vec![b"a\0".to_vec(), b"b".to_vec()]
+        );
     }
 
     #[test]
